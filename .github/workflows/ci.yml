@@ -1,0 +1,58 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+# 同一分支的旧运行没有意义，新提交进来就取消掉。
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+
+      - run: npm ci
+
+      - name: 类型检查
+        run: npm run typecheck
+
+      # 回归检查跑在 pi 自己的扩展加载器里（工厂函数在 --list-models 时会执行），
+      # 不需要任何 API key，也不消耗模型调用。
+      #
+      # 必须按标记判定成败：实测 pi 自己决定进程退出码，扩展里设置 process.exitCode
+      # 不会生效，所以只看 npm test 的退出码会把失败当成通过。
+      - name: 回归检查
+        run: |
+          set -o pipefail
+          npm test 2>&1 | tee checks.log || true
+          if grep -q CHECKS_FAILED checks.log; then
+            echo "::error::回归检查未通过，详见上方输出"
+            exit 1
+          fi
+          if ! grep -q "总计：通过" checks.log; then
+            echo "::error::回归检查没有产生结果，可能是 pi 启动失败"
+            exit 1
+          fi
+
+      # 打包内容出错（漏掉 agents/ 会让八席全部缺席）在安装时才暴露，
+      # 这里提前验一次。
+      - name: 校验打包内容
+        run: |
+          npm pack --dry-run 2>&1 | tee pack.log
+          for required in "src/index.ts" "agents/qa-engineer.md" "README.md" "LICENSE"; do
+            if ! grep -q "$required" pack.log; then
+              echo "::error::打包内容缺少 $required"
+              exit 1
+            fi
+          done

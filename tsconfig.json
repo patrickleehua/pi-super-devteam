@@ -1,5 +1,5 @@
 {
-  "//": "仅用于本地类型检查。pi 通过 jiti 加载扩展，运行时不需要编译，也不需要 node_modules。paths 指向 pi 全局安装位置，因此本文件不可移植到其他机器而无需调整。",
+  "//": "仅用于类型检查。pi 通过 jiti 加载扩展，运行时不需要编译产物。类型依赖走标准 node_modules 解析，因此 clone 后 npm install 即可在任何机器上跑通。",
   "compilerOptions": {
     "target": "ES2022",
     "lib": ["ES2023"],
@@ -11,21 +11,7 @@
     "skipLibCheck": true,
     "esModuleInterop": true,
     "forceConsistentCasingInFileNames": true,
-    "baseUrl": ".",
-    "paths": {
-      "@earendil-works/pi-coding-agent": [
-        "C:/Users/leehua/AppData/Roaming/npm/node_modules/@earendil-works/pi-coding-agent/dist/index.d.ts"
-      ],
-      "@earendil-works/*": [
-        "C:/Users/leehua/AppData/Roaming/npm/node_modules/@earendil-works/pi-coding-agent/node_modules/@earendil-works/*"
-      ],
-      "typebox": [
-        "C:/Users/leehua/AppData/Roaming/npm/node_modules/@earendil-works/pi-coding-agent/node_modules/typebox"
-      ]
-    },
-    "typeRoots": [
-      "C:/Users/leehua/AppData/Roaming/npm/node_modules/@earendil-works/pi-coding-agent/node_modules/@types"
-    ]
+    "types": ["node"]
   },
   "include": ["src/*.ts", "checks/*.ts"]
 }

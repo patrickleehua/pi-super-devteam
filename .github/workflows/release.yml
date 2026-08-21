@@ -1,0 +1,67 @@
+name: Release
+
+# 打一个 v 开头的 tag 即发版，例如：
+#   npm version patch && git push --follow-tags
+on:
+  push:
+    tags: ["v*"]
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # 创建 GitHub Release
+      id-token: write # npm provenance，让发布来源可被追溯
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          registry-url: https://registry.npmjs.org
+          cache: npm
+
+      - run: npm ci
+
+      # tag 与 package.json 必须一致。打了 v0.2.0 却忘记改 version，
+      # 发出去的包版本和 tag 对不上，之后谁都无法凭 tag 复现那次发布。
+      - name: 校验版本一致
+        run: |
+          TAG="${GITHUB_REF_NAME#v}"
+          PKG=$(node -p "require('./package.json').version")
+          echo "tag=$TAG  package.json=$PKG"
+          if [ "$TAG" != "$PKG" ]; then
+            echo "::error::tag ($TAG) 与 package.json ($PKG) 版本不一致，发布中止"
+            exit 1
+          fi
+
+      - name: 类型检查
+        run: npm run typecheck
+
+      # 发版路径不跳过验证：带病发出去的包，用户装上才发现问题。
+      - name: 回归检查
+        run: |
+          set -o pipefail
+          npm test 2>&1 | tee checks.log || true
+          if grep -q CHECKS_FAILED checks.log; then
+            echo "::error::回归检查未通过，发布中止"
+            exit 1
+          fi
+          if ! grep -q "总计：通过" checks.log; then
+            echo "::error::回归检查没有产生结果，发布中止"
+            exit 1
+          fi
+
+      - name: 发布到 npm
+        run: npm publish --provenance --access public
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+
+      - name: 创建 GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" \
+            --title "$GITHUB_REF_NAME" \
+            --generate-notes \
+            --notes "安装：\`pi install npm:pi-super-devteam@${GITHUB_REF_NAME#v}\`"

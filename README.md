@@ -236,7 +236,9 @@ output/                  # 交付产物
 回归检查覆盖 208 项断言，重点是那些「破了插件就失去价值」的不变量：
 
 ```bash
-pi -e ./checks/run.ts --no-extensions --offline --list-models
+npm install
+npm test        # 回归检查
+npm run typecheck
 ```
 
 | 组 | 断言数 | 覆盖 |
@@ -247,22 +249,39 @@ pi -e ./checks/run.ts --no-extensions --offline --list-models
 | 界面渲染 | 28 | widget 显示门槛、中文列对齐、图标单宽、评审进度含失败原因 |
 | 并行派发 | 31 | **拒绝依赖未完成 / 批次内互相依赖 / 产出重叠**、脚本转义、RPC 超时降级 |
 
-这套检查跑在 pi 自己的扩展加载器里（工厂函数在 `--list-models` 时会执行），因此**不消耗任何模型调用**。之所以不用 vitest：扩展 import 的 `@earendil-works/*` 只有 pi 的加载器知道怎么解析，用 node 直接跑会在模块解析阶段就失败。
+这套检查跑在 pi 自己的扩展加载器里（工厂函数在 `--list-models` 时会执行），因此**不需要 API key，也不消耗任何模型调用**。之所以不用 vitest：扩展 import 的 `@earendil-works/*` 只有 pi 的加载器知道怎么解析，用 node 直接跑会在模块解析阶段就失败。
 
-类型检查：
-
-```bash
-npx -p typescript@5 tsc --noEmit -p tsconfig.json
-```
-
-> `tsconfig.json` 的 `paths` 指向 pi 的全局安装位置，换机器需要调整该路径。
-
-**已知限制：退出码不可用。** pi 自己决定进程退出码，扩展里设置 `process.exitCode` 不生效（实测设为 1 后 pi 仍返回 0）。CI 里请按标记判定：
+**已知限制：退出码不可用。** pi 自己决定进程退出码，扩展里设置 `process.exitCode` 不生效（实测设为 1 后 pi 仍返回 0）。所以成败按 stderr 上的 `CHECKS_FAILED` 标记判定——CI 里已经这么做了，手动跑的话：
 
 ```bash
-pi -e ./checks/run.ts --no-extensions --offline --list-models 2>&1 | tee out
+npm test 2>&1 | tee out
 ! grep -q CHECKS_FAILED out
 ```
+
+## 开发与发布
+
+```bash
+git clone https://github.com/patrickleehua/pi-super-devteam.git
+cd pi-super-devteam
+npm install          # 类型依赖走标准解析，任何机器上都能跑通
+```
+
+本地调试：把仓库路径写进某个项目的 `.pi/settings.json`，改完代码在 pi 里 `/reload` 即可热重载。
+
+```json
+{ "extensions": ["/绝对路径/pi-super-devteam/src/index.ts"] }
+```
+
+**发版**由 tag 触发，无需手动 publish：
+
+```bash
+npm version patch          # 或 minor / major，会自动改 package.json 并打 tag
+git push --follow-tags
+```
+
+推上去之后 `.github/workflows/release.yml` 会依次：校验 tag 与 `package.json` 版本一致 → 类型检查 → 回归检查 → `npm publish --provenance` → 创建 GitHub Release。**任何一步失败都不会发出去。**
+
+首次发版前需要在仓库 Settings → Secrets 里配一个 `NPM_TOKEN`（npm 的 Automation token）。
 
 ## 来源
 
