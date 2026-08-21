@@ -1,6 +1,6 @@
 {
   "name": "pi-super-devteam",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Pi extension that turns the coding agent into a governed delivery team: intent routing, a visible plan DAG, read-only review seats, deterministic acceptance gates, and honest delivery language. Ported from UmaDev.",
   "license": "MIT",
   "type": "module",
