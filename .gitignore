@@ -1,0 +1,12 @@
+# 插件运行期状态：计划、黑板、账本、证据都是本地产物，不入库
+.pi/dev/
+
+# 交付产物目录
+output/
+
+node_modules/
+*.tmp
+*.log
+
+# npm pack 产物
+*.tgz

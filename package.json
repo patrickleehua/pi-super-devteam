@@ -1,0 +1,64 @@
+{
+  "name": "pi-super-devteam",
+  "version": "0.1.0",
+  "description": "Pi extension that turns the coding agent into a governed delivery team: intent routing, a visible plan DAG, read-only review seats, deterministic acceptance gates, and honest delivery language. Ported from UmaDev.",
+  "license": "MIT",
+  "type": "module",
+  "keywords": [
+    "pi-package",
+    "pi",
+    "pi-coding-agent",
+    "umadev",
+    "ai",
+    "agents",
+    "code-review",
+    "quality-gate"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/patrickleehua/pi-super-devteam.git"
+  },
+  "homepage": "https://github.com/patrickleehua/pi-super-devteam#readme",
+  "bugs": {
+    "url": "https://github.com/patrickleehua/pi-super-devteam/issues"
+  },
+  "files": [
+    "src/**/*.ts",
+    "agents/**/*.md",
+    "README.md",
+    "LICENSE"
+  ],
+  "pi": {
+    "extensions": [
+      "./src/index.ts"
+    ]
+  },
+  "pi-subagents": {
+    "agents": [
+      "./agents"
+    ]
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "pi -e ./checks/run.ts --no-extensions --offline --list-models"
+  },
+  "peerDependencies": {
+    "@earendil-works/pi-ai": ">=0.80.0",
+    "@earendil-works/pi-coding-agent": "*",
+    "@earendil-works/pi-tui": "*"
+  },
+  "peerDependenciesMeta": {
+    "@earendil-works/pi-ai": {
+      "optional": true
+    },
+    "@earendil-works/pi-coding-agent": {
+      "optional": true
+    },
+    "@earendil-works/pi-tui": {
+      "optional": true
+    }
+  },
+  "dependencies": {
+    "typebox": "1.1.38"
+  }
+}
