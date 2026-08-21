@@ -1,0 +1,35 @@
+<svg width="1024" height="1024" viewBox="0 0 1024 1024" fill="none" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <filter id="shadow" x="-20%" y="-20%" width="140%" height="140%">
+      <feDropShadow dx="0" dy="18" stdDeviation="28" flood-opacity="0.10"/>
+    </filter>
+    <linearGradient id="g" x1="230" y1="180" x2="800" y2="850" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#111827"/>
+      <stop offset="100%" stop-color="#334155"/>
+    </linearGradient>
+  </defs>
+
+  <!-- transparent background -->
+  <g filter="url(#shadow)">
+    <rect x="150" y="150" width="724" height="724" rx="176" fill="white"/>
+    <rect x="150.5" y="150.5" width="723" height="723" rx="175.5" stroke="#E5E7EB"/>
+  </g>
+
+  <!-- connected workflow nodes -->
+  <path d="M312 347H712" stroke="#CBD5E1" stroke-width="22" stroke-linecap="round"/>
+  <path d="M354 347V682" stroke="#CBD5E1" stroke-width="22" stroke-linecap="round"/>
+  <path d="M670 347V682" stroke="#CBD5E1" stroke-width="22" stroke-linecap="round"/>
+
+  <!-- pi mark -->
+  <path d="M314 365C314 331.863 340.863 305 374 305H650C683.137 305 710 331.863 710 365V389H314V365Z" fill="url(#g)"/>
+  <rect x="344" y="372" width="118" height="332" rx="48" fill="url(#g)"/>
+  <rect x="562" y="372" width="118" height="332" rx="48" fill="url(#g)"/>
+
+  <!-- delivery/check node -->
+  <circle cx="690" cy="690" r="92" fill="#0F172A"/>
+  <path d="M648 690L678 720L734 659" stroke="white" stroke-width="28" stroke-linecap="round" stroke-linejoin="round"/>
+
+  <!-- orchestration nodes -->
+  <circle cx="334" cy="347" r="31" fill="#0F172A"/>
+  <circle cx="690" cy="347" r="31" fill="#0F172A"/>
+</svg>

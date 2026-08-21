@@ -1,5 +1,7 @@
 <div align="center">
 
+<img src="./pi-super-devteam-logo.svg" alt="pi-super-devteam logo" width="160" />
+
 # pi-super-devteam
 
 [简体中文](README.md) | [English](README_EN.md)

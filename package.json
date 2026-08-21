@@ -30,6 +30,7 @@
     "agents/**/*.md",
     "README.md",
     "README_EN.md",
+    "pi-super-devteam-logo.svg",
     "LICENSE"
   ],
   "pi": {
