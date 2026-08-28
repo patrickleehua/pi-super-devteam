@@ -145,6 +145,7 @@ flowchart LR
 | `/dev-off` | 关闭流程自动注入；不可逆动作确认门仍然有效 |
 | `/dev-on` | 重新开启项目总监固件 |
 | `/dev-unlock` | 在崩溃或中断后强制释放工作区写锁 |
+| `/dev-adopt-legacy` | 显式把旧版工作区级状态复制到当前 session |
 
 ## 安全与质量地板
 
@@ -255,15 +256,18 @@ pi install npm:pi-subagents
 运行期状态全部落盘到项目内，确保中断后可恢复、交付过程可审计：
 
 ```text
-.pi/dev/                   # 运行期状态，已 gitignore
-├── state.json             # 固件开关、写锁
-├── route.json             # 当前路由卡
-├── plan.json              # 可恢复的计划 DAG
-├── blackboard.md          # 决策、假设、待确认项
-├── ledger.jsonl           # append-only 审计账本
-├── lessons.jsonl          # 按指纹去重的教训库
-├── config.json            # 可选的验收命令覆盖
-└── evidence/              # 命令输出与评审原文
+.pi/dev/                         # 运行期状态，已 gitignore
+├── preferences.json              # 项目级固件开关
+├── write-lock.json               # 项目级单写者锁及其 session 所有者
+├── lessons.jsonl                 # 项目级教训库
+├── config.json                   # 可选的验收命令覆盖
+└── sessions/<session-id>/        # 当前 Pi session 独有的工作流
+    ├── state.json                # QC 计数等 session 状态
+    ├── route.json                # 当前路由卡
+    ├── plan.json                 # 可恢复的计划 DAG
+    ├── blackboard.md             # 决策、假设、待确认项
+    ├── ledger.jsonl              # append-only 审计账本
+    └── evidence/                 # 命令输出与评审原文
 
 output/
 └── <slug>-delivery.md     # 最终交付说明
@@ -298,17 +302,20 @@ npm test
 npm run typecheck
 ```
 
-当前回归套件包含 **208 项断言**：
+当前回归套件包含 **230 项断言**：
 
 | 检查组 | 断言数 | 覆盖重点 |
 |---|---:|---|
 | 不可逆动作门 | 70 | 27 类危险命令、易误报项、受保护路径和写工具判定 |
-| 注册链路 | 47 | 9 个工具、6 个命令、4 个事件、schema 与结果渲染降级 |
+| 注册链路 | 51 | 9 个工具、7 个命令、4 个事件、schema、结果渲染降级与 session 生命周期 |
+| 会话状态 | 18 | session 隔离、checkpoint 恢复、fork 分叉、跨 session 写锁和 legacy 迁移 |
 | 业务不变量 | 32 | 计划 DAG、阻塞级联、单写者、交付判定、失败指纹 |
 | 界面渲染 | 28 | widget 门槛、中文对齐、图标宽度和评审进度 |
 | 并行派发 | 31 | 依赖、产出冲突、脚本转义和 RPC 超时降级 |
 
 测试运行在 pi 自己的扩展加载器中，不需要 API Key，也不会消耗模型调用。
+
+会话状态按 Pi session 隔离：`/new` 不继承旧面板，`/resume` 恢复对应工作流，`/fork` 复制分叉点状态并独立演进。启动时如果要进入最近会话，请使用 `pi -c`；扩展会为 Pi 选中的会话恢复匹配的 super-devteam 状态。旧版 `.pi/dev/` 状态不会自动附着到空白新会话，可在确认后使用 `/dev-adopt-legacy`。
 
 <details>
 <summary><strong>为什么 CI 不直接相信测试进程退出码？</strong></summary>

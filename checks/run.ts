@@ -26,13 +26,14 @@ const FAILURE_MARKER = "CHECKS_FAILED";
 import { runFleetChecks } from "./fleet.check.ts";
 import { runGuardChecks } from "./guard.check.ts";
 import { runInvariantChecks } from "./invariants.check.ts";
+import { runSessionChecks } from "./session.check.ts";
 import { runUiChecks } from "./ui.check.ts";
 import { runWiringChecks } from "./wiring.check.ts";
 
 export default async function () {
 	console.error("");
 	// 注册链路和并行派发那两组要真正执行 handler / 等待 RPC 超时，所以是异步的。
-	const results = [runGuardChecks(), await runWiringChecks(), runInvariantChecks(), runUiChecks(), await runFleetChecks()];
+	const results = [runGuardChecks(), await runWiringChecks(), runInvariantChecks(), runUiChecks(), await runFleetChecks(), await runSessionChecks()];
 
 	const passed = results.reduce((sum, r) => sum + r.passed, 0);
 	const failed = results.reduce((sum, r) => sum + r.failed, 0);

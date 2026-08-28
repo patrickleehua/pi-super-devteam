@@ -6,9 +6,12 @@
  */
 
 import * as os from "node:os";
+import * as fsp from "node:fs/promises";
 import * as path from "node:path";
 import type { ExtensionAPI, ExtensionCommandContext, Theme } from "@earendil-works/pi-coding-agent";
 import createDev, { renderToolResult } from "../src/index.ts";
+import { sessionScope, writeRoute } from "../src/store.ts";
+import type { RoutePlan } from "../src/types.ts";
 import { Harness } from "./harness.ts";
 
 /** 主题在非交互模式下不初始化，这里只需要恒等着色函数即可驱动渲染路径。 */
@@ -23,7 +26,7 @@ function toolResult(text: string) {
 }
 
 const EXPECTED_TOOLS = ["dev_route", "dev_plan", "dev_verify", "dev_review", "dev_dispatch", "dev_steer", "dev_deliver", "dev_note", "dev_lesson"];
-const EXPECTED_COMMANDS = ["dev", "dev-status", "dev-fleet", "dev-off", "dev-on", "dev-unlock"];
+const EXPECTED_COMMANDS = ["dev", "dev-status", "dev-fleet", "dev-off", "dev-on", "dev-unlock", "dev-adopt-legacy"];
 const EXPECTED_EVENTS = ["session_start", "before_agent_start", "agent_settled", "tool_call", "session_shutdown"];
 
 type CommandHandler = (args: string, ctx: ExtensionCommandContext) => Promise<void>;
@@ -34,6 +37,7 @@ export async function runWiringChecks(): Promise<{ passed: number; failed: numbe
 	const tools: Array<{ name: string; params: unknown; hasRenderResult: boolean }> = [];
 	const commands: string[] = [];
 	const events: string[] = [];
+	const eventHandlers = new Map<string, (event: unknown, ctx: unknown) => Promise<unknown>>();
 	const entryRenderers: string[] = [];
 	const appendedEntries: string[] = [];
 	const sentMessages: string[] = [];
@@ -50,8 +54,9 @@ export async function runWiringChecks(): Promise<{ passed: number; failed: numbe
 		registerEntryRenderer: (customType: string) => {
 			entryRenderers.push(customType);
 		},
-		on: (event: string) => {
+		on: (event: string, handler: (event: unknown, ctx: unknown) => Promise<unknown>) => {
 			events.push(event);
+			eventHandlers.set(event, handler);
 		},
 		exec: async () => ({ stdout: "", stderr: "", code: 0 }),
 		sendMessage: (message: { customType?: string }) => {
@@ -131,7 +136,7 @@ export async function runWiringChecks(): Promise<{ passed: number; failed: numbe
 	}
 
 	// 指向一个不存在的 cwd，让状态读取走空分支：这一组只关心走哪条输出通道。
-	const emptyCwd = path.join(os.tmpdir(), "pi-dev-checks-no-state");
+	const emptyCwd = await fsp.mkdtemp(path.join(os.tmpdir(), "pi-dev-checks-no-state-"));
 	const fakeCtx = {
 		cwd: emptyCwd,
 		mode: "tui",
@@ -146,6 +151,54 @@ export async function runWiringChecks(): Promise<{ passed: number; failed: numbe
 	} catch (error) {
 		h.fail(`dev-status handler 抛出异常：${error instanceof Error ? error.message : String(error)}`);
 	}
+
+	const lifecycle = eventHandlers.get("session_start");
+	if (!lifecycle) {
+		h.fail("session_start 没有 handler，无法验证会话 UI 生命周期");
+		return h.report();
+	}
+	const lifecycleCalls: Array<{ kind: string; value: unknown }> = [];
+	const lifecycleUi = {
+		setStatus: (_key: string, value: unknown) => lifecycleCalls.push({ kind: "status", value }),
+		setWidget: (_key: string, value: unknown) => lifecycleCalls.push({ kind: "widget", value }),
+		notify: () => {},
+		confirm: async () => false,
+	};
+	const lifecycleManager = {
+		getSessionId: () => "lifecycle-session",
+		getSessionFile: () => undefined,
+		getBranch: () => [],
+	};
+	const lifecycleCtx = {
+		cwd: emptyCwd,
+		mode: "tui",
+		hasUI: true,
+		ui: lifecycleUi,
+		sessionManager: lifecycleManager,
+	};
+	try {
+		await lifecycle({ type: "session_start", reason: "new" }, lifecycleCtx);
+		h.check("new session 清除旧 status", lifecycleCalls.some((call) => call.kind === "status" && call.value === undefined), true);
+		h.check("new session 清除旧 widget", lifecycleCalls.some((call) => call.kind === "widget" && call.value === undefined), true);
+
+		const resumeRoute: RoutePlan = {
+			requirement: "resume-only-route",
+			class: "build",
+			kind: "bugfix",
+			depth: "standard",
+			team: [],
+			rationale: "test",
+			clarifications: [],
+			createdAt: "",
+		};
+		await writeRoute(sessionScope(emptyCwd, "lifecycle-session"), resumeRoute);
+		lifecycleCalls.length = 0;
+		await lifecycle({ type: "session_start", reason: "resume" }, lifecycleCtx);
+		h.check("resume 使用当前 session route", lifecycleCalls.some((call) => typeof call.value === "string" && call.value.includes("standard·bugfix")), true);
+	} catch (error) {
+		h.fail(`session_start 生命周期检查抛出异常：${error instanceof Error ? error.message : String(error)}`);
+	}
+	await fsp.rm(emptyCwd, { recursive: true, force: true });
 
 	return h.report();
 }

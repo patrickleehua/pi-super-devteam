@@ -17,7 +17,7 @@
  */
 
 import { patchState, readState } from "./store.ts";
-import type { DevState } from "./types.ts";
+import type { DevState, SessionStoreScope } from "./types.ts";
 
 // ---------------------------------------------------------------- 写工具名单
 
@@ -734,7 +734,7 @@ function isCatastrophic(target: string): boolean {
 
 // ---------------------------------------------------------------- 单写者写锁
 
-export type LockResult = { ok: true } | { ok: false; heldBy: string };
+export type LockResult = { ok: true } | { ok: false; heldBy: string; heldBySession?: string };
 
 /**
  * 关于这把锁的语义边界，必须说清楚：
@@ -752,16 +752,16 @@ export type LockResult = { ok: true } | { ok: false; heldBy: string };
  * 读-改-写之间存在理论上的竞态窗口，但 pi 扩展在单进程内串行处理 tool_call 事件，
  * 且这把锁的粒度是「计划步骤」而非「单次工具调用」，该窗口在实际编排中不可达。
  */
-export async function acquireWriteLock(cwd: string, stepId: string): Promise<LockResult> {
-	const state: DevState = await readState(cwd);
+export async function acquireWriteLock(scope: SessionStoreScope, stepId: string): Promise<LockResult> {
+	const state: DevState = await readState(scope);
 	const held = state.writeLockStepId;
 
 	// 重入必须成功：一个步骤在自己的写阶段里会调用多次 write/edit，
 	// 如果重入被拒，第一次写入之后步骤就会把自己锁死。
 	if (held === stepId) return { ok: true };
-	if (held) return { ok: false, heldBy: held };
+	if (held) return { ok: false, heldBy: held, heldBySession: state.writeLockSessionId };
 
-	await patchState(cwd, { writeLockStepId: stepId });
+	await patchState(scope, { writeLockStepId: stepId });
 	return { ok: true };
 }
 
@@ -770,16 +770,16 @@ export async function acquireWriteLock(cwd: string, stepId: string): Promise<Loc
  * 释放通常出现在 finally / 清理路径上，那里再抛异常只会掩盖真正的失败原因；
  * 而「抢走别人的锁」比「没释放成功」危险得多，所以宁可什么都不做。
  */
-export async function releaseWriteLock(cwd: string, stepId: string): Promise<void> {
-	const state: DevState = await readState(cwd);
-	if (state.writeLockStepId !== stepId) return;
+export async function releaseWriteLock(scope: SessionStoreScope, stepId: string): Promise<void> {
+	const state: DevState = await readState(scope);
+	if (state.writeLockStepId !== stepId || (state.writeLockSessionId && state.writeLockSessionId !== scope.sessionId)) return;
 	// undefined 在 JSON.stringify 时字段会被整个丢掉，磁盘上表现为「无锁」
-	await patchState(cwd, { writeLockStepId: undefined });
+	await patchState(scope, { writeLockStepId: undefined });
 }
 
 /** 当前持锁步骤，无锁时 undefined */
-export async function currentWriteLock(cwd: string): Promise<string | undefined> {
-	const state: DevState = await readState(cwd);
+export async function currentWriteLock(scope: SessionStoreScope): Promise<string | undefined> {
+	const state: DevState = await readState(scope);
 	return state.writeLockStepId;
 }
 

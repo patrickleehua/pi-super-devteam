@@ -27,8 +27,8 @@ import { fingerprintFailure, renderLessonsDigest, selectRelevantLessons } from "
 import { blockStep, buildPlan, findStep, nextStep, PlanValidationError, planProgress, renderPlanMarkdown, residualFindings, validateParallelDispatch } from "./plan.ts";
 import { blackboardTemplate, directorFirmware, depthProtocol, fixDirective, handoffTemplate } from "./prompts.ts";
 import { BUDGET, depthProfile, needsPlan, resolveCritics, resolveTeam, type ReviewFace } from "./route.ts";
-import { appendLedger, readBlackboard, readLessons, readPlan, readRoute, readState, patchState, saveEvidence, upsertLesson, writeBlackboard, writeOutput, writePlan, writeRoute } from "./store.ts";
-import type { Depth, ReviewReport, RouteClass, RoutePlan, Seat, TaskKind, VerifyReport } from "./types.ts";
+import { adoptLegacyState, appendCheckpoint, appendLedger, latestCheckpoint, migrateLegacyState, readBlackboard, readLessons, readPlan, readRoute, readState, patchState, restoreCheckpoint, saveEvidence, sessionScope, upsertLesson, writeBlackboard, writeOutput, writePlan, writeRoute, type StoreTarget } from "./store.ts";
+import type { Depth, ReviewReport, RouteClass, RoutePlan, Seat, SessionStoreScope, TaskKind, VerifyReport } from "./types.ts";
 import { renderCriticProgress, renderStatus, renderStatusReport, renderWidget, widgetToPlainLines, type UiSnapshot, type WidgetTone } from "./ui.ts";
 import { renderVerifyReport, verifyStep, type VerifyConfig } from "./verify.ts";
 
@@ -145,10 +145,16 @@ export default function (pi: ExtensionAPI) {
 	/** `/dev` 显式触发时置位：下一轮必须按 build 路由，不允许降级成闲聊回答。 */
 	let forceBuildOnce = false;
 
+	function scopeFor(ctx: Pick<ExtensionContext, "cwd" | "sessionManager">): SessionStoreScope {
+		const manager = ctx.sessionManager as ExtensionContext["sessionManager"] | undefined;
+		return sessionScope(ctx.cwd, manager?.getSessionId?.() ?? "ephemeral", manager?.getSessionFile?.());
+	}
+
 	// ------------------------------------------------------------ 辅助
 
 	async function loadSnapshot(ctx: ExtensionContext): Promise<UiSnapshot> {
-		const [route, plan, state] = await Promise.all([readRoute(ctx.cwd), readPlan(ctx.cwd), readState(ctx.cwd)]);
+		const scope = scopeFor(ctx);
+		const [route, plan, state] = await Promise.all([readRoute(scope), readPlan(scope), readState(scope)]);
 		return {
 			route,
 			plan,
@@ -163,9 +169,13 @@ export default function (pi: ExtensionAPI) {
 	let lastStatus: string | undefined;
 	let lastWidgetKey = "";
 
-	async function refreshUi(ctx: ExtensionContext): Promise<void> {
-		if (!ctx.hasUI) return;
+	async function refreshUi(ctx: ExtensionContext, checkpoint = true): Promise<void> {
+		const scope = scopeFor(ctx);
 		const snapshot = await loadSnapshot(ctx);
+		if (checkpoint && ctx.sessionManager && typeof pi.appendEntry === "function") {
+			await appendCheckpoint(scope, (customType, data) => pi.appendEntry(customType, data), { verifyReports, reviewReports });
+		}
+		if (!ctx.hasUI) return;
 
 		const status = renderStatus(snapshot);
 		const lines = renderWidget(snapshot);
@@ -200,8 +210,8 @@ export default function (pi: ExtensionAPI) {
 	 * 确定性检查的真实输出喂进去，QA / DevOps / 安全三席只能反复回答「无法判断」，
 	 * 整个评审就退化成了对着源码的主观印象。
 	 */
-	async function composeCriticFacts(cwd: string): Promise<string> {
-		const parts = [await readBlackboard(cwd)];
+	async function composeCriticFacts(target: StoreTarget): Promise<string> {
+		const parts = [await readBlackboard(target)];
 
 		const recent = verifyReports.slice(-3);
 		if (recent.length > 0) {
@@ -264,6 +274,7 @@ export default function (pi: ExtensionAPI) {
 			),
 		}),
 		async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
+			const scope = scopeFor(ctx);
 			const depth = params.depth as Depth;
 			const kind = params.kind as TaskKind;
 			const team = resolveTeam(kind, depth, (params.extraSeats ?? []) as Seat[]);
@@ -279,14 +290,14 @@ export default function (pi: ExtensionAPI) {
 				createdAt: new Date().toISOString(),
 			};
 
-			await writeRoute(ctx.cwd, route);
+			await writeRoute(scope, route);
 
 			// 黑板只在首次建立时初始化，避免一次重新路由把已有的决策记录冲掉。
-			if (!(await readBlackboard(ctx.cwd)).trim()) {
-				await writeBlackboard(ctx.cwd, blackboardTemplate(params.requirement, route));
+			if (!(await readBlackboard(scope)).trim()) {
+				await writeBlackboard(scope, blackboardTemplate(params.requirement, route));
 			}
 
-			await appendLedger(ctx.cwd, {
+			await appendLedger(scope, {
 				kind: "route",
 				summary: `${route.class}/${route.kind}/${route.depth} team=${team.join(",") || "无常驻团队"}`,
 				data: route,
@@ -359,6 +370,7 @@ export default function (pi: ExtensionAPI) {
 		}),
 		async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
 			const cwd = ctx.cwd;
+			const scope = scopeFor(ctx);
 
 			if (params.action === "create") {
 				if (!params.slug || !params.goal || !params.steps?.length) {
@@ -366,8 +378,8 @@ export default function (pi: ExtensionAPI) {
 				}
 				try {
 					const plan = buildPlan(params.slug, params.goal, params.steps);
-					await writePlan(cwd, plan);
-					await appendLedger(cwd, { kind: "plan", summary: `建立计划 ${plan.slug}，共 ${plan.steps.length} 步`, data: plan });
+					await writePlan(scope, plan);
+					await appendLedger(scope, { kind: "plan", summary: `建立计划 ${plan.slug}，共 ${plan.steps.length} 步`, data: plan });
 					await refreshUi(ctx);
 
 					const first = nextStep(plan);
@@ -386,7 +398,7 @@ export default function (pi: ExtensionAPI) {
 				}
 			}
 
-			const plan = await readPlan(cwd);
+			const plan = await readPlan(scope);
 			if (!plan) throw new Error("尚未建立计划。先用 dev_plan 的 create 建立计划。");
 
 			if (params.action === "get") {
@@ -407,15 +419,15 @@ export default function (pi: ExtensionAPI) {
 			const step = findStep(plan, params.stepId);
 
 			if (params.action === "start") {
-				const lock = await acquireWriteLock(cwd, step.id);
+				const lock = await acquireWriteLock(scope, step.id);
 				if (!lock.ok) {
 					throw new Error(
-						`工作区写锁被步骤 ${lock.heldBy} 持有。单写者约束要求先结算它（dev_verify 通过或 dev_plan block），再认领新步骤。`,
+						`工作区写锁被步骤 ${lock.heldBy}${lock.heldBySession ? `（session ${lock.heldBySession}）` : ""} 持有。单写者约束要求先结算它（dev_verify 通过或 dev_plan block），再认领新步骤。`,
 					);
 				}
 				step.status = "active";
-				await writePlan(cwd, plan);
-				await appendLedger(cwd, { kind: "plan", summary: `认领步骤 ${step.id}（${step.owner}）` });
+				await writePlan(scope, plan);
+				await appendLedger(scope, { kind: "plan", summary: `认领步骤 ${step.id}（${step.owner}）` });
 				await refreshUi(ctx);
 
 				return text(
@@ -438,9 +450,9 @@ export default function (pi: ExtensionAPI) {
 
 			// block
 			const affected = blockStep(plan, step.id, params.reason ?? "未说明原因");
-			await writePlan(cwd, plan);
-			await releaseWriteLock(cwd, step.id);
-			await appendLedger(cwd, {
+			await writePlan(scope, plan);
+			await releaseWriteLock(scope, step.id);
+			await appendLedger(scope, {
 				kind: "plan",
 				summary: `阻塞步骤 ${step.id}：${params.reason ?? "未说明原因"}（级联 ${affected.length} 步）`,
 			});
@@ -476,7 +488,8 @@ export default function (pi: ExtensionAPI) {
 		}),
 		async execute(_toolCallId, params, signal, _onUpdate, ctx) {
 			const cwd = ctx.cwd;
-			const plan = await readPlan(cwd);
+			const scope = scopeFor(ctx);
+			const plan = await readPlan(scope);
 			if (!plan) throw new Error("尚未建立计划，无法验收。");
 
 			const step = findStep(plan, params.stepId);
@@ -487,8 +500,8 @@ export default function (pi: ExtensionAPI) {
 			step.lastVerify = report;
 
 			const rendered = renderVerifyReport(report);
-			const evidencePath = await saveEvidence(cwd, `verify-${step.id}.txt`, rendered);
-			await appendLedger(cwd, {
+			const evidencePath = await saveEvidence(scope, `verify-${step.id}.txt`, rendered);
+			await appendLedger(scope, {
 				kind: "verify",
 				summary: `${step.id} 验收${report.passed ? "通过" : "未通过"}（${report.acceptance}）`,
 				data: { evidencePath, checks: report.checks },
@@ -496,8 +509,8 @@ export default function (pi: ExtensionAPI) {
 
 			if (report.passed) {
 				step.status = "done";
-				await writePlan(cwd, plan);
-				await releaseWriteLock(cwd, step.id);
+				await writePlan(scope, plan);
+				await releaseWriteLock(scope, step.id);
 				await refreshUi(ctx);
 
 				const following = nextStep(plan);
@@ -520,8 +533,8 @@ export default function (pi: ExtensionAPI) {
 
 			if (exhausted) {
 				blockStep(plan, step.id, `验收连续失败 ${step.fixAttempts} 次，已超出修复预算`);
-				await writePlan(cwd, plan);
-				await releaseWriteLock(cwd, step.id);
+				await writePlan(scope, plan);
+				await releaseWriteLock(scope, step.id);
 				await refreshUi(ctx);
 
 				return text(
@@ -536,7 +549,7 @@ export default function (pi: ExtensionAPI) {
 				);
 			}
 
-			await writePlan(cwd, plan);
+			await writePlan(scope, plan);
 			await refreshUi(ctx);
 
 			const failed = report.checks.filter((c) => c.status === "fail" || c.status === "unavailable");
@@ -589,7 +602,8 @@ export default function (pi: ExtensionAPI) {
 		}),
 		async execute(_toolCallId, params, signal, onUpdate, ctx) {
 			const cwd = ctx.cwd;
-			const route = await readRoute(cwd);
+			const scope = scopeFor(ctx);
+			const route = await readRoute(scope);
 			if (!route) throw new Error("尚未路由。先调用 dev_route 确定深度和团队。");
 
 			const seats = resolveCritics(params.face as ReviewFace, route.team, route.depth);
@@ -600,7 +614,7 @@ export default function (pi: ExtensionAPI) {
 				);
 			}
 
-			const plan = await readPlan(cwd);
+			const plan = await readPlan(scope);
 			const step = params.stepId && plan ? findStep(plan, params.stepId) : null;
 			const priorRounds = reviewReports.filter((r) => r.stepId === (params.stepId ?? "__global__")).length;
 			const round = priorRounds + 1;
@@ -630,7 +644,7 @@ export default function (pi: ExtensionAPI) {
 					goal: route.requirement,
 					stepTitle: step?.title,
 					scope: params.scope,
-					blackboard: await composeCriticFacts(cwd),
+					blackboard: await composeCriticFacts(scope),
 					deterministicFindings: params.deterministicFindings,
 				},
 				signal,
@@ -647,7 +661,7 @@ export default function (pi: ExtensionAPI) {
 
 			const merged = mergeVerdicts(verdicts);
 			const rendered = renderReview(verdicts, merged);
-			const evidencePath = await saveEvidence(cwd, `review-${params.stepId ?? params.face}-r${round}.md`, rendered);
+			const evidencePath = await saveEvidence(scope, `review-${params.stepId ?? params.face}-r${round}.md`, rendered);
 
 			if (published) {
 				await patchRun(sessionId, fleetRunId, {
@@ -670,7 +684,7 @@ export default function (pi: ExtensionAPI) {
 			};
 			reviewReports.push(report);
 
-			await appendLedger(cwd, {
+			await appendLedger(scope, {
 				kind: "review",
 				summary: `${params.face} 第 ${round} 轮：${merged.blocking.length} 项 blocking，${merged.absentSeats.length} 席缺席`,
 				data: { evidencePath, seats, clean: merged.clean },
@@ -700,7 +714,7 @@ export default function (pi: ExtensionAPI) {
 						`仍有 ${merged.blocking.length} 项残留 finding，已传递给最终 QC。` +
 						"注意：这里的 done 只表示评审流程结算，不表示评审席已接受。";
 				}
-				await writePlan(cwd, plan);
+				await writePlan(scope, plan);
 			}
 
 			await refreshUi(ctx);
@@ -755,6 +769,7 @@ export default function (pi: ExtensionAPI) {
 		}),
 		async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
 			const cwd = ctx.cwd;
+			const scope = scopeFor(ctx);
 			const fleet = await probeFleet(pi);
 			if (!fleet.available) {
 				throw new Error(
@@ -762,7 +777,7 @@ export default function (pi: ExtensionAPI) {
 				);
 			}
 
-			const plan = await readPlan(cwd);
+			const plan = await readPlan(scope);
 			if (!plan) throw new Error("尚未建立计划，无法派发。");
 
 			const validation = validateParallelDispatch(plan, params.stepIds);
@@ -792,8 +807,8 @@ export default function (pi: ExtensionAPI) {
 			if (!dispatched.ok) throw new Error(`派发失败：${dispatched.reason}`);
 
 			for (const step of steps) step.status = "active";
-			await writePlan(cwd, plan);
-			await appendLedger(cwd, {
+			await writePlan(scope, plan);
+			await appendLedger(scope, {
 				kind: "plan",
 				summary: `并行派发 ${steps.length} 个步骤到隔离 worktree：${steps.map((s) => s.id).join(", ")}`,
 				data: { runId: dispatched.runId, stepIds: steps.map((s) => s.id) },
@@ -834,10 +849,11 @@ export default function (pi: ExtensionAPI) {
 			),
 		}),
 		async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
+			const scope = scopeFor(ctx);
 			const result = await steerRun(pi, params.runId, params.message, params.mode ?? "auto");
 			if (!result.ok) throw new Error(`投递失败：${result.detail}`);
 
-			await appendLedger(ctx.cwd, {
+			await appendLedger(scope, {
 				kind: "note",
 				summary: `向 ${params.runId} 投递消息：${params.message.slice(0, 60)}`,
 			});
@@ -861,7 +877,8 @@ export default function (pi: ExtensionAPI) {
 		}),
 		async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
 			const cwd = ctx.cwd;
-			const [route, plan, state] = await Promise.all([readRoute(cwd), readPlan(cwd), readState(cwd)]);
+			const scope = scopeFor(ctx);
+			const [route, plan, state] = await Promise.all([readRoute(scope), readPlan(scope), readState(scope)]);
 
 			// 证据以磁盘为准、内存为新：跨 /reload 或重启恢复回来的会话，内存数组是空的，
 			// 但计划里持久化的 lastVerify / lastReview 仍在。两者按 stepId 收敛时内存的更新，
@@ -883,7 +900,7 @@ export default function (pi: ExtensionAPI) {
 			const slug = plan?.slug ?? "delivery";
 			const outputPath = await writeOutput(cwd, `${slug}-delivery.md`, markdown);
 
-			await appendLedger(cwd, {
+			await appendLedger(scope, {
 				kind: "deliver",
 				summary: `交付判定 ${judgement.status}：${judgement.reasons.join("；")}`,
 				data: { outputPath, judgement },
@@ -918,10 +935,12 @@ export default function (pi: ExtensionAPI) {
 		}),
 		async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
 			const cwd = ctx.cwd;
-			const existing = (await readBlackboard(cwd)) || blackboardTemplate("(未记录目标)", await readRoute(cwd));
+			const scope = scopeFor(ctx);
+			const existing = (await readBlackboard(scope)) || blackboardTemplate("(未记录目标)", await readRoute(scope));
 			const stamped = `- [${new Date().toISOString()}] (${params.section}) ${params.content}`;
-			await writeBlackboard(cwd, `${existing.trimEnd()}\n${stamped}\n`);
-			await appendLedger(cwd, { kind: "note", summary: `${params.section}: ${params.content.slice(0, 80)}` });
+			await writeBlackboard(scope, `${existing.trimEnd()}\n${stamped}\n`);
+			await appendLedger(scope, { kind: "note", summary: `${params.section}: ${params.content.slice(0, 80)}` });
+			await refreshUi(ctx);
 			return text(`已记入黑板：${params.section}`);
 		},
 	});
@@ -942,6 +961,7 @@ export default function (pi: ExtensionAPI) {
 			evidence: Type.Array(Type.String(), { description: "证据路径、命令或裁决引用。为空则不应记录这条教训" }),
 		}),
 		async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
+			const scope = scopeFor(ctx);
 			if (params.evidence.length === 0) {
 				throw new Error("没有证据的经验不能晋升为教训。请提供命令输出、文件路径或评审裁决作为证据。");
 			}
@@ -953,7 +973,7 @@ export default function (pi: ExtensionAPI) {
 				evidence: params.evidence,
 			});
 
-			await appendLedger(ctx.cwd, { kind: "lesson", summary: `${lesson.fingerprint} 第 ${lesson.recurrences} 次`, data: lesson });
+			await appendLedger(scope, { kind: "lesson", summary: `${lesson.fingerprint} 第 ${lesson.recurrences} 次`, data: lesson });
 
 			return text(
 				lesson.recurrences > 1
@@ -969,6 +989,7 @@ export default function (pi: ExtensionAPI) {
 	pi.registerCommand("dev", {
 		description: "以项目总监路径执行一个目标（强制按 build 路由）",
 		handler: async (args, ctx) => {
+			const scope = scopeFor(ctx);
 			const goal = args.trim();
 			if (!goal) {
 				ctx.ui.notify("用法：/dev <目标>", "warning");
@@ -977,7 +998,7 @@ export default function (pi: ExtensionAPI) {
 			// 显式 /dev 永远提升为 build，但深度仍由目标大小决定 ——
 			// 用户说「跑一下」不代表这是需要完整证据包的商业级构建。
 			forceBuildOnce = true;
-			await patchState(ctx.cwd, { enabled: true });
+			await patchState(scope, { enabled: true });
 			pi.sendUserMessage(goal);
 		},
 	});
@@ -1016,7 +1037,7 @@ export default function (pi: ExtensionAPI) {
 			// 非 TUI 模式没有 entry 渲染，退回单行通知，至少不要静默。
 			if (ctx.mode !== "tui" && ctx.hasUI) ctx.ui.notify(fallback, "info");
 
-			await refreshUi(ctx);
+			await refreshUi(ctx, false);
 		},
 	});
 
@@ -1056,7 +1077,7 @@ export default function (pi: ExtensionAPI) {
 	pi.registerCommand("dev-off", {
 		description: "关闭总监固件的自动注入（不可逆动作确认仍然保留）",
 		handler: async (_args, ctx) => {
-			await patchState(ctx.cwd, { enabled: false });
+			await patchState(scopeFor(ctx), { enabled: false });
 			await refreshUi(ctx);
 			ctx.ui.notify("pi-super-devteam 固件已关闭。不可逆动作确认门仍然生效。", "info");
 		},
@@ -1065,7 +1086,7 @@ export default function (pi: ExtensionAPI) {
 	pi.registerCommand("dev-on", {
 		description: "重新开启总监固件",
 		handler: async (_args, ctx) => {
-			await patchState(ctx.cwd, { enabled: true });
+			await patchState(scopeFor(ctx), { enabled: true });
 			await refreshUi(ctx);
 			ctx.ui.notify("pi-super-devteam 固件已开启。", "info");
 		},
@@ -1074,7 +1095,8 @@ export default function (pi: ExtensionAPI) {
 	pi.registerCommand("dev-unlock", {
 		description: "强制释放工作区写锁（用于崩溃或中断后的恢复）",
 		handler: async (_args, ctx) => {
-			const held = await currentWriteLock(ctx.cwd);
+			const scope = scopeFor(ctx);
+			const held = await currentWriteLock(scope);
 			if (!held) {
 				ctx.ui.notify("当前没有写锁。", "info");
 				return;
@@ -1082,34 +1104,75 @@ export default function (pi: ExtensionAPI) {
 			const ok = await ctx.ui.confirm("释放写锁", `写锁当前由步骤 ${held} 持有。确认强制释放？`);
 			if (!ok) return;
 
-			await patchState(ctx.cwd, { writeLockStepId: undefined });
-			await appendLedger(ctx.cwd, { kind: "gate", summary: `用户强制释放写锁（原持有者 ${held}）` });
+			await patchState(scope, { writeLockStepId: undefined });
+			await appendLedger(scope, { kind: "gate", summary: `用户强制释放写锁（原持有者 ${held}）` });
 			await refreshUi(ctx);
 			ctx.ui.notify(`写锁已释放（原持有者 ${held}）。`, "info");
 		},
 	});
 
+	pi.registerCommand("dev-adopt-legacy", {
+		description: "显式把旧版工作区级 super-devteam 状态迁移到当前 session",
+		handler: async (_args, ctx) => {
+			const adopted = await adoptLegacyState(scopeFor(ctx));
+			if (!adopted) {
+				ctx.ui.notify("没有可采用的 legacy 状态，或 legacy 状态已被其他 session 认领。原文件未改动。", "warning");
+				return;
+			}
+			await refreshUi(ctx, false);
+			ctx.ui.notify("旧版 super-devteam 状态已复制到当前 session。原文件仍保留。", "info");
+		},
+	});
+
 	// ------------------------------------------------------------ 事件
 
-	pi.on("session_start", async (_event, ctx) => {
-		// 计划从磁盘恢复，中断后目标不会丢失。
-		// 换会话意味着换了一套状态，缓存必须作废，否则新会话会沿用旧会话的渲染判断。
-		lastStatus = undefined;
-		lastWidgetKey = "";
-		await refreshUi(ctx);
+	pi.on("session_start", async (event, ctx) => {
+		// 每个 session 都有独立的 workflow 目录；new 只清空本 session，resume/fork
+		// 从当前 active branch 的隐藏 checkpoint 恢复，绝不读取另一个 session 的目录。
+		// 空 session 的状态本身是 undefined/""，不能作为首次渲染缓存值；使用
+		// sentinel 强制 setStatus/setWidget 清理上一个 session 留下的 UI。
+		lastStatus = "__session_switch__";
+		lastWidgetKey = "__session_switch__";
+		verifyReports.length = 0;
+		reviewReports.length = 0;
+		const scope = scopeFor(ctx);
+		if (event.reason !== "new") {
+			const branch = ctx.sessionManager.getBranch();
+			let checkpoint = latestCheckpoint(branch);
+			const [existingRoute, existingPlan] = await Promise.all([readRoute(scope), readPlan(scope)]);
+			if (!checkpoint && !existingRoute && !existingPlan) {
+				await migrateLegacyState(scope, branch, true);
+				checkpoint = latestCheckpoint(branch);
+			}
+			if (checkpoint && (event.reason === "fork" || (!existingRoute && !existingPlan))) await restoreCheckpoint(scope, checkpoint);
+			if (checkpoint) {
+				verifyReports.push(...checkpoint.verifyReports);
+				reviewReports.push(...checkpoint.reviewReports);
+			}
+			if (event.reason === "fork" && checkpoint) {
+				await appendCheckpoint(scope, (customType, data) => pi.appendEntry(customType, data), { verifyReports, reviewReports });
+			}
+			const plan = await readPlan(scope);
+			for (const step of plan?.steps ?? []) {
+				if (step.lastVerify && !verifyReports.some((report) => report.at === step.lastVerify?.at)) verifyReports.push(step.lastVerify);
+				if (step.lastReview && !reviewReports.some((report) => report.at === step.lastReview?.at)) reviewReports.push(step.lastReview);
+			}
+		}
+		await refreshUi(ctx, false);
 	});
 
 	// 每轮结束都对齐一次状态。工具调用后虽然会主动刷新，但用户直接编辑计划文件、
 	// 或子代理在后台推进时，界面不该等到下一次工具调用才更新。
 	pi.on("agent_settled", async (_event, ctx) => {
-		await refreshUi(ctx);
+		await refreshUi(ctx, false);
 	});
 
 	pi.on("before_agent_start", async (event, ctx) => {
-		const state = await readState(ctx.cwd);
+		const scope = scopeFor(ctx);
+		const state = await readState(scope);
 		if (!state.enabled && !forceBuildOnce) return;
 
-		const [route, plan] = await Promise.all([readRoute(ctx.cwd), readPlan(ctx.cwd)]);
+		const [route, plan] = await Promise.all([readRoute(scope), readPlan(scope)]);
 		const lessons = await readLessons(ctx.cwd);
 		const goal = route?.requirement ?? event.prompt;
 
@@ -1131,7 +1194,8 @@ export default function (pi: ExtensionAPI) {
 	});
 
 	pi.on("tool_call", async (event, ctx) => {
-		const state = await readState(ctx.cwd);
+		const scope = scopeFor(ctx);
+		const state = await readState(scope);
 
 		// 不可逆动作门是安全地板，不随固件开关变化：/dev-off 关闭的是流程，不是安全。
 		// tool_call 的 input 是所有工具入参的联合类型，这里按运行时形状读取具体字段。
@@ -1144,12 +1208,12 @@ export default function (pi: ExtensionAPI) {
 				if (!ctx.hasUI) {
 					// 无人可确认时不能默认放行。非交互环境里静默执行不可逆动作，
 					// 是这类系统最容易造成真实损失的失败模式。
-					await appendLedger(ctx.cwd, { kind: "gate", summary: `无 UI 环境拦截不可逆动作：${action.category}`, data: action });
+					await appendLedger(scope, { kind: "gate", summary: `无 UI 环境拦截不可逆动作：${action.category}`, data: action });
 					return { block: true, reason: `不可逆动作（${action.label}）需要交互确认，当前环境无法确认` };
 				}
 
 				const ok = await ctx.ui.confirm("确认不可逆动作", renderActionConfirmation(action));
-				await appendLedger(ctx.cwd, {
+				await appendLedger(scope, {
 					kind: "gate",
 					summary: `${ok ? "用户批准" : "用户拒绝"}不可逆动作：${action.category} ${action.target}`,
 					data: action,
@@ -1165,14 +1229,14 @@ export default function (pi: ExtensionAPI) {
 
 		if (target && isProtectedPath(target)) {
 			const ok = ctx.hasUI ? await ctx.ui.confirm("写入受保护路径", `目标：${target}\n\n这是受保护路径（密钥、依赖目录或锁文件）。确认写入？`) : false;
-			await appendLedger(ctx.cwd, { kind: "gate", summary: `${ok ? "批准" : "拦截"}受保护路径写入：${target}` });
+			await appendLedger(scope, { kind: "gate", summary: `${ok ? "批准" : "拦截"}受保护路径写入：${target}` });
 			if (!ok) return { block: true, reason: `${target} 是受保护路径` };
 		}
 
 		// 单写者：有计划时，写操作必须发生在已认领的步骤内。
 		// 这防的是流程失序（跳过认领直接开写），不是 OS 级并发。
 		if (!state.enabled) return;
-		const plan = await readPlan(ctx.cwd);
+		const plan = await readPlan(scope);
 		if (!plan) return;
 
 		const hasUnsettled = plan.steps.some((s) => s.status === "pending" || s.status === "active");

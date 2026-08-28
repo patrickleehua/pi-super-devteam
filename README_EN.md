@@ -145,6 +145,7 @@ flowchart LR
 | `/dev-off` | Disable workflow injection; irreversible-action confirmation remains active |
 | `/dev-on` | Re-enable the project director firmware |
 | `/dev-unlock` | Force-release the workspace write lock after a crash or interruption |
+| `/dev-adopt-legacy` | Explicitly copy legacy workspace-level state into the current session |
 
 ## Safety and Quality Floor
 
@@ -255,15 +256,18 @@ Before dispatch, the extension verifies that:
 Runtime state is persisted inside the project so work can recover after interruption and the delivery process remains auditable:
 
 ```text
-.pi/dev/                   # Runtime state; gitignored
-├── state.json             # Firmware toggle and write lock
-├── route.json             # Current route card
-├── plan.json              # Recoverable plan DAG
-├── blackboard.md          # Decisions, assumptions, and open questions
-├── ledger.jsonl           # Append-only audit ledger
-├── lessons.jsonl          # Fingerprint-deduplicated lesson store
-├── config.json            # Optional acceptance-command overrides
-└── evidence/              # Command output and raw review decisions
+.pi/dev/                         # Runtime state; gitignored
+├── preferences.json              # Project-level firmware toggle
+├── write-lock.json               # Project-level lock and owning session
+├── lessons.jsonl                 # Project-level lessons
+├── config.json                   # Optional acceptance-command overrides
+└── sessions/<session-id>/        # Workflow owned by the active Pi session
+    ├── state.json                # Session QC counters and runtime state
+    ├── route.json                # Current route card
+    ├── plan.json                 # Recoverable plan DAG
+    ├── blackboard.md             # Decisions, assumptions, and open questions
+    ├── ledger.jsonl              # Append-only audit ledger
+    └── evidence/                 # Command output and raw review decisions
 
 output/
 └── <slug>-delivery.md     # Final delivery report
@@ -298,17 +302,20 @@ npm test
 npm run typecheck
 ```
 
-The current regression suite contains **208 assertions**:
+The current regression suite contains **230 assertions**:
 
 | Check group | Assertions | Coverage |
 |---|---:|---|
 | Irreversible action gate | 70 | 27 dangerous command classes, false positives, protected paths, and write-tool detection |
-| Registration wiring | 47 | 9 tools, 6 commands, 4 events, schemas, and result-rendering fallbacks |
+| Registration wiring | 51 | 9 tools, 7 commands, 4 events, schemas, result-rendering fallbacks, and session lifecycle |
+| Session state | 18 | Session isolation, checkpoint restore, fork divergence, cross-session locking, and legacy migration |
 | Business invariants | 32 | Plan DAGs, blocking propagation, single writer, delivery rules, and failure fingerprints |
 | UI rendering | 28 | Widget thresholds, CJK alignment, icon widths, and review progress |
 | Parallel dispatch | 31 | Dependencies, output conflicts, script escaping, and RPC timeout fallback |
 
 Tests run inside pi's own extension loader. They need no API key and consume no model calls.
+
+Workflow state is isolated by Pi session: `/new` starts without the old panel, `/resume` restores its matching workflow, and `/fork` copies the state at the fork point before diverging independently. Use `pi -c` to start in the most recent conversation; the extension restores the matching super-devteam state for whichever session Pi selects. Legacy `.pi/dev/` state is never attached to a blank new session automatically; use `/dev-adopt-legacy` after confirming the migration.
 
 <details>
 <summary><strong>Why does CI not trust the test process exit code by itself?</strong></summary>

@@ -183,12 +183,41 @@ export interface Lesson {
 	recurrences: number;
 }
 
-/** 插件运行期状态。持久化在 .pi/dev/state.json。 */
+/** 一个 Pi 会话绑定的存储作用域。sessionId 比 sessionFile 更稳定，适合会话文件移动/导入。 */
+export interface SessionStoreScope {
+	cwd: string;
+	sessionId: string;
+	sessionFile?: string;
+}
+
+/** 项目级写锁记录，跨 session 仍只允许一个步骤写入工作区。 */
+export interface DevWriteLock {
+	sessionId: string;
+	stepId: string;
+	acquiredAt: string;
+}
+
+/** 插件运行期状态。工作流字段存入 session scope，enabled 保持项目级语义。 */
 export interface DevState {
 	/** 自动路由开关。/dev-off 关闭后插件只在显式 /dev 时介入。 */
 	enabled: boolean;
 	/** 当前活动的写者步骤 id。非空即表示工作区已被占用。 */
 	writeLockStepId?: string;
+	/** 当前锁的 session 所有者，供跨 session 冲突诊断使用。 */
+	writeLockSessionId?: string;
 	/** 全局 QC 已消耗的主写修复回合。 */
 	qcFixRounds: number;
+}
+
+/** 写入 Pi transcript 的隐藏 checkpoint。只保存可恢复的小型工作流数据。 */
+export interface DevSessionCheckpoint {
+	schemaVersion: 1;
+	revision: number;
+	sessionId: string;
+	route: RoutePlan | null;
+	plan: Plan | null;
+	qcFixRounds: number;
+	blackboard: string;
+	verifyReports: VerifyReport[];
+	reviewReports: ReviewReport[];
 }
